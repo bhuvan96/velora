@@ -49,7 +49,7 @@ body:
     attributes:
       label: How you installed it
       options:
-        - Downloader app / GitHub Release APK
+        - Downloader app (code 1385897)
         - adb with the release APK
         - Built from source
         - Other

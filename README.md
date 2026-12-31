@@ -2,7 +2,7 @@
 
 **Velora** is a fast, ad-free, zero-dependency launcher for **Android TV**, **Google TV**, and **Fire TV** (Android 8.0 / API 26+), written in pure Java 17. The signed release APK is under **400 KB** (`~379 KB`), R8-minified with an ART baseline profile for smooth 60fps 10-foot navigation on low-RAM streaming sticks.
 
-**[Download the latest release (`velora.apk`) →](https://github.com/bhuvan96/velora/releases/latest)**
+**[Download the latest release (`velora.apk`) →](https://github.com/bhuvan96/velora/releases/latest)**  ·  **Downloader code:** `1385897`
 
 ---
 
@@ -25,9 +25,8 @@
 
 ### Direct APK (Downloader app or USB)
 
-1. Download `velora.apk` from the latest GitHub release:
-   `https://github.com/bhuvan96/velora/releases/latest/download/velora.apk`
-   *(In the **Downloader** app on TV, enter that URL directly, or copy `velora.apk` onto a USB drive and open it with a file manager.)*
+1. On your TV, install **Downloader** (by AFTVnews) and enter code **`1385897`** (short URL: `aftv.news/1385897`, or full URL `https://github.com/bhuvan96/velora/releases/latest/download/velora.apk`). It always fetches the latest release APK (`velora.apk`).
+   *(You can also copy `velora.apk` from the [latest release](https://github.com/bhuvan96/velora/releases/latest) onto a USB drive and open it with a file manager.)*
 2. Allow **Install unknown apps** when prompted, then install.
 3. Open **Velora** and continue to [First-time setup](#first-time-setup).
 
