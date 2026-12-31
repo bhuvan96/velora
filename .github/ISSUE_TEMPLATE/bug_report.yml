@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in Velora is broken or behaves wrongly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Questions and ideas go to [Discussions](https://github.com/bhuvan96/velora/discussions), and
+        many setup problems (no picks, no weather, a greyed-out switch, "App not installed.") are answered in the
+        README's [Questions and fixes](https://github.com/bhuvan96/velora#questions-and-fixes).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. A photo of the screen helps a lot.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: TV or device
+      placeholder: e.g. OnePlus TV 55 U1S, Google TV Streamer, NVIDIA Shield
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      description: Settings → Device Preferences (or System) → About.
+      placeholder: e.g. Android TV OS 11
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Velora version
+      description: Velora settings → About (Report a problem there fills this and the two above in).
+      placeholder: e.g. 1.1.0
+    validations:
+      required: true
+  - type: input
+    id: details
+    attributes:
+      label: Details from Velora
+      description: Filled in for you by Velora settings → About → Report a problem.
+      placeholder: e.g. TV, 1.9 GB RAM, Accessibility On, Remote keys Off
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - Downloader app / GitHub Release APK
+        - adb with the release APK
+        - Built from source
+        - Other
+    validations:
+      required: true

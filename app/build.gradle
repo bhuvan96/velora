@@ -1,0 +1,47 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.bhuvan.velora'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.bhuvan.velora'
+        minSdk 26          // Android 8.0, the first with home-screen channels (TvContract preview programs)
+        targetSdk 35
+        // Each release: versionName as in CHANGELOG.md, versionCode one higher (Android installs only higher codes as updates).
+        versionCode 22
+        versionName '1.2.7'
+    }
+    // The project's release key, when this computer has it (release.properties, never in git): APKs signed with it
+    // can update each other from Velora settings → Updates. Anyone else's build signs with their own debug key.
+    def releaseProps = new Properties()
+    def releaseFile = rootProject.file('release.properties')
+    if (releaseFile.exists()) releaseFile.withInputStream { releaseProps.load(it) }
+    signingConfigs {
+        if (releaseProps.storeFile) {
+            release {
+                storeFile file(releaseProps.storeFile)
+                storePassword releaseProps.storePassword
+                keyAlias releaseProps.keyAlias
+                keyPassword releaseProps.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // Strips code nothing uses and shortens names: the APK goes from about 4 MB to a few hundred KB.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig releaseProps.storeFile ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// No runtime libraries: Android's own framework only, which keeps the APK and memory small.
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

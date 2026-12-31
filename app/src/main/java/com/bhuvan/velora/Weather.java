@@ -1,0 +1,370 @@
+package com.bhuvan.velora;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+
+/**
+ * Current weather for the top-left line: the nearest airport's measured temperature (METAR, via the US National
+ * Weather Service's aviationweather.gov, free and keyless) with rain and cloud from Open-Meteo for your exact
+ * coordinates. When no airport within ~200 km has a report from the last two hours, all of it comes from Open-Meteo. The area comes from files/location.txt
+ * (set with set-location.sh): a place name, looked up once with Open-Meteo's geocoding, or "lat,lon".
+ * Refreshed at most every 30 minutes, and only when the home screen asks.
+ */
+final class Weather {
+    private static final String TAG = "GlassWeather";
+    private static final long REFRESH_MS = 30 * 60_000L, RETRY_MS = 10 * 60_000L, MAX_AGE_S = 2 * 3600;
+
+    interface Listener { void onWeather(String line); }
+
+    private final Context ctx;
+    private final SharedPreferences prefs;
+    private static final ExecutorService worker = Work.single("Weather");
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean running;
+
+    Weather(Context c) {
+        ctx = c.getApplicationContext();
+        prefs = c.getSharedPreferences("weather", Context.MODE_PRIVATE);
+    }
+
+    /** The last line shown, or null when no location is set (the greeting stays). */
+    String cached() {
+        if (area() == null || !unit().equals(prefs.getString("unit", "C"))) return null;  // °C/°F changed: refetch
+        return prefs.getString("line", null);
+    }
+
+    private String unit() { return Region.fahrenheit(Region.country(ctx)) ? "F" : "C"; }
+
+    /** The network is back: a fetch that failed while it was down may run again now, without waiting out the retry. */
+    void networkBack() {
+        if (prefs.getLong("try_at", 0) > prefs.getLong("ok_at", 0)) prefs.edit().remove("try_at").apply();
+    }
+
+    void refreshIfStale(Listener l) {
+        String area = area();
+        if (area == null || running) return;
+        long now = System.currentTimeMillis();
+        // Running set-location.sh again (even with the same place) rewrites the file: fetch right away.
+        long stamp = new File(ctx.getExternalFilesDir(null), "location.txt").lastModified();
+        boolean moved = !area.equals(prefs.getString("area", null)) || stamp != prefs.getLong("file_at", 0)
+                || !unit().equals(prefs.getString("unit", "C"))  // the TV now in a °F country, or back
+                || !prefs.contains("hours_at");  // saved before Velora kept the forecast this way
+        prefs.edit().putLong("file_at", stamp).apply();
+        if (!moved && (now - prefs.getLong("ok_at", 0) < REFRESH_MS || now - prefs.getLong("try_at", 0) < RETRY_MS)) return;
+        prefs.edit().putLong("try_at", now).apply();
+        running = true;
+        worker.execute(() -> {
+            try {
+                double[] where = locate(area);
+                String line = observe(where[0], where[1]);
+                prefs.edit().putString("line", line).putString("unit", unit()).putLong("ok_at", System.currentTimeMillis()).apply();
+                Log.i(TAG, "Weather: " + line);
+                main.post(() -> l.onWeather(line));
+            } catch (Exception e) {
+                Log.w(TAG, "Weather failed: " + e.getClass().getSimpleName() + " " + e.getMessage());
+            } finally {
+                main.post(() -> running = false);
+            }
+        });
+    }
+
+    private String area() {
+        File f = new File(ctx.getExternalFilesDir(null), "location.txt");
+        try (InputStream in = new FileInputStream(f)) {
+            String s = new String(readAll(in), StandardCharsets.UTF_8).trim();
+            return s.isEmpty() ? null : s;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- where
+
+    /** Coordinates for the area: "lat,lon" as given, else a place-name search (cached until the area changes). */
+    private double[] locate(String area) throws Exception {
+        if (area.equals(prefs.getString("area", null)) && prefs.contains("lat")) {
+            return new double[]{Double.longBitsToDouble(prefs.getLong("lat", 0)), Double.longBitsToDouble(prefs.getLong("lon", 0))};
+        }
+        double[] ll = null;
+        String[] parts = area.split(",");
+        if (parts.length == 2) {
+            try { ll = new double[]{Double.parseDouble(parts[0].trim()), Double.parseDouble(parts[1].trim())}; }
+            catch (NumberFormatException ignored) { }
+        }
+        String found = area;
+        if (ll == null) {
+            // The search takes one place name: try the whole text, then each part ("Indiranagar", "Bengaluru").
+            List<String> tries = new ArrayList<>();
+            tries.add(area);
+            for (String p : parts) if (!p.trim().isEmpty()) tries.add(p.trim());
+            for (String q : tries) {
+                JSONArray r = get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name="
+                        + URLEncoder.encode(q, "UTF-8")).optJSONArray("results");
+                if (r != null && r.length() > 0) {
+                    JSONObject o = r.getJSONObject(0);
+                    ll = new double[]{o.getDouble("latitude"), o.getDouble("longitude")};
+                    found = o.optString("name") + ", " + o.optString("admin1") + ", " + o.optString("country");
+                    break;
+                }
+            }
+        }
+        if (ll == null) throw new IOException("Couldn't find \"" + area + "\"");
+        prefs.edit().putString("area", area).putLong("lat", Double.doubleToLongBits(ll[0]))
+                .putLong("lon", Double.doubleToLongBits(ll[1])).apply();
+        Log.i(TAG, String.format(Locale.US, "Location \"%s\" → %s (%.3f, %.3f)", area, found, ll[0], ll[1]));
+        return ll;
+    }
+
+    // ---------------------------------------------------------------- what
+
+    /**
+     * The nearest airport's measured temperature, with rain and cloud from Open-Meteo for your exact spot (an airport
+     * 15–20 km away can be dry while it rains here). Without a recent airport report, both come from the model.
+     */
+    private String observe(double lat, double lon) throws Exception {
+        // Overlap Open-Meteo forecast and nearest METAR station lookup concurrently.
+        java.util.concurrent.Future<JSONObject> stationTask = Work.io().submit(() -> {
+            try { return nearestReport(lat, lon); } catch (Exception ignored) { return null; }
+        });
+        JSONObject forecast = getCached("weather_forecast", String.format(Locale.US,
+                "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day"
+                        + "&hourly=temperature_2m,weather_code,is_day&forecast_hours=12"
+                        + "&daily=sunrise,sunset,weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6", lat, lon));
+        JSONObject here = forecast.getJSONObject("current");
+        saveForecast(forecast);
+        // Today's sunrise and sunset ("2026-10-21T06:07"), for the launcher's automatic day/night look.
+        JSONObject daily = forecast.optJSONObject("daily");
+        if (daily != null) {
+            String rise = daily.getJSONArray("sunrise").optString(0, ""), set = daily.getJSONArray("sunset").optString(0, "");
+            if (rise.length() >= 16 && set.length() >= 16) {
+                prefs.edit().putString("sunrise", rise.substring(11, 16)).putString("sunset", set.substring(11, 16)).apply();
+            }
+        }
+        String condition = wmoCondition(here.getInt("weather_code"), here.optInt("is_day", 1) == 1);
+        JSONObject station = stationTask.get();
+        if (station == null) return line(here.getDouble("temperature_2m"), condition, null);
+        return line(station.getDouble("temp"), condition, null);  // the station is named in the log, not on screen
+    }
+
+    /**
+     * Control Center → Weather: the next hours or the next days, as {when, what} rows ("3 PM", "30° Showers";
+     * "Thu", "31° / 22°  Rain"). Empty until the first fetch. An idea from Luma (MIT).
+     */
+    java.util.List<String[]> forecast(boolean days) {
+        java.util.List<String[]> out = new ArrayList<>();
+        if (cached() == null) return out;
+        java.text.DateFormat hour = android.text.format.DateFormat.is24HourFormat(ctx)
+                ? new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()) : new java.text.SimpleDateFormat("h a", Locale.getDefault());
+        long now = System.currentTimeMillis();
+        for (String row : prefs.getString(days ? "days" : "hours", "").split("\n")) {
+            String[] f = row.split("\t");
+            if (f.length != 2) continue;
+            if (!days) {
+                // Hours are kept as their start time: one that has begun is no longer "next".
+                long at;
+                try { at = Long.parseLong(f[0]); } catch (NumberFormatException e) { continue; }
+                if (at <= now) continue;
+                f[0] = hour.format(new java.util.Date(at));
+            }
+            out.add(f);
+            if (!days && out.size() == 6) break;
+        }
+        return out;
+    }
+
+    /** Keeps the forecast ready-made, so Control Center shows it at once and offline. */
+    private void saveForecast(JSONObject forecast) {
+        StringBuilder hours = new StringBuilder(), days = new StringBuilder();
+        try {
+            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US),
+                    day = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            in.setTimeZone(java.util.TimeZone.getTimeZone(forecast.optString("timezone", "UTC")));  // the place's local times
+            java.text.DateFormat weekday = new java.text.SimpleDateFormat("EEEE", Locale.getDefault());
+            JSONObject h = forecast.getJSONObject("hourly");
+            JSONArray t = h.getJSONArray("time"), temp = h.getJSONArray("temperature_2m"), code = h.getJSONArray("weather_code"),
+                    isDay = h.getJSONArray("is_day");
+            for (int i = 0; i < t.length(); i++) {
+                hours.append(in.parse(t.getString(i)).getTime()).append('\t')
+                        .append(degrees(temp.getDouble(i))).append(' ').append(wmoCondition(code.getInt(i), isDay.optInt(i, 1) == 1)).append('\n');
+            }
+            JSONObject d = forecast.getJSONObject("daily");
+            JSONArray dt = d.getJSONArray("time"), max = d.getJSONArray("temperature_2m_max"), min = d.getJSONArray("temperature_2m_min"),
+                    dc = d.getJSONArray("weather_code");
+            for (int i = 0; i < dt.length(); i++) {
+                String when = i == 0 ? "Today" : i == 1 ? "Tomorrow" : weekday.format(day.parse(dt.getString(i)));
+                days.append(when).append('\t').append(degrees(max.getDouble(i))).append(" / ").append(degrees(min.getDouble(i)))
+                        .append("  ").append(wmoCondition(dc.getInt(i), true)).append('\n');
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "No forecast: " + e);
+        }
+        prefs.edit().putString("hours", hours.toString()).putString("days", days.toString()).putBoolean("hours_at", true).apply();
+    }
+
+    /** "31°", in Fahrenheit where that's the custom. */
+    private String degrees(double c) {
+        return Math.round(Region.fahrenheit(Region.country(ctx)) ? c * 9 / 5 + 32 : c) + "°";
+    }
+
+    /** The closest airport report from the last two hours within about 200 km, or null. */
+    private JSONObject nearestReport(double lat, double lon) throws Exception {
+        for (double box : new double[]{1.0, 2.0}) {
+            String url = String.format(Locale.US, "https://aviationweather.gov/api/data/metar?format=json&hours=2&bbox=%.3f,%.3f,%.3f,%.3f",
+                    lat - box, lon - box, lat + box, lon + box);
+            JSONArray all;
+            try {
+                all = getArrayCached("weather_metar_" + (int) box, url);
+            } catch (Exception e) {
+                Log.w(TAG, "Airport reports unavailable: " + e.getClass().getSimpleName());
+                return null;
+            }
+            JSONObject best = null;
+            double bestKm = Double.MAX_VALUE;
+            long now = System.currentTimeMillis() / 1000;
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject m = all.getJSONObject(i);
+                if (m.isNull("temp") || now - m.optLong("obsTime", 0) > MAX_AGE_S) continue;
+                double km = km(lat, lon, m.getDouble("lat"), m.getDouble("lon"));
+                // Newest report per station wins on equal distance (the list holds a couple of hours).
+                if (km < bestKm || (km == bestKm && m.optLong("obsTime") > best.optLong("obsTime"))) { best = m; bestKm = km; }
+            }
+            if (best != null) {
+                Log.i(TAG, String.format(Locale.US, "Nearest report: %s (%s), %.0f km", best.optString("icaoId"),
+                        station(best.optString("name"), best.optString("icaoId")), bestKm));
+                return best;
+            }
+        }
+        return null;
+    }
+
+    /** "27° Showers"; in Fahrenheit where that's the custom (the US and a few others, Region). Both sources give °C. */
+    private String line(double temp, String condition, String where) {
+        if (Region.fahrenheit(Region.country(ctx))) temp = temp * 9 / 5 + 32;
+        String s = Math.round(temp) + "° " + condition;
+        return where == null || where.isEmpty() ? s : s + " · " + where;
+    }
+
+    /** Daytime by today's sunrise and sunset here, once known; until then 6:00 to 18:30. */
+    boolean isDay() {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        int minutes = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE);
+        return minutes >= toMinutes(prefs.getString("sunrise", "06:00")) && minutes < toMinutes(prefs.getString("sunset", "18:30"));
+    }
+
+    private static int toMinutes(String hhmm) {
+        try { return Integer.parseInt(hhmm.substring(0, 2)) * 60 + Integer.parseInt(hhmm.substring(3, 5)); }
+        catch (Exception e) { return 0; }
+    }
+
+    /** "Bengaluru/Kempegowda Intl, KA, IN" → "Kempegowda Airport". */
+    private static String station(String name, String icao) {
+        String s = name.split(",")[0].trim();
+        if (s.contains("/")) s = s.substring(s.lastIndexOf('/') + 1).trim();
+        s = s.replaceAll("\\b(Intl|International|Arpt|Apt)\\b", "Airport").replaceAll("\\s+", " ").trim();
+        // Short words in station names are codes ("Hal" is HAL): capitalise them.
+        StringBuilder b = new StringBuilder();
+        for (String w : s.split(" ")) {
+            if (b.length() > 0) b.append(' ');
+            b.append(w.length() <= 3 && !w.equalsIgnoreCase("the") && !w.equalsIgnoreCase("of") ? w.toUpperCase(Locale.ROOT) : w);
+        }
+        s = b.toString().replace("Airport Airport", "Airport");
+        if (!s.toLowerCase(Locale.ROOT).contains("airport") && !s.isEmpty()) s += " Airport";
+        return s.isEmpty() ? icao : s;
+    }
+
+    /**
+     * The little drawing before the weather line ("27° Showers"), from its condition; 0 for none. Partly cloudy shows
+     * the sun or the moon by the time of day.
+     */
+    static int icon(String line, boolean day) {
+        if (line == null) return 0;
+        int at = line.indexOf("° ");
+        String c = (at < 0 ? line : line.substring(at + 2)).split(" · ")[0];
+        switch (c) {
+            case "Sunny": return R.drawable.ic_wx_sun;
+            case "Clear": return R.drawable.ic_wx_moon;
+            case "Mostly sunny": return R.drawable.ic_wx_partly;
+            case "Mostly clear": return R.drawable.ic_wx_partly_night;
+            case "Partly cloudy": return day ? R.drawable.ic_wx_partly : R.drawable.ic_wx_partly_night;
+            case "Overcast": return R.drawable.ic_wx_cloud;
+            case "Fog": return R.drawable.ic_wx_fog;
+            case "Drizzle": case "Rain": case "Showers": return R.drawable.ic_wx_rain;
+            case "Snow": return R.drawable.ic_wx_snow;
+            case "Thunderstorm": return R.drawable.ic_wx_thunder;
+            default: return 0;
+        }
+    }
+
+    /** WMO weather codes, as Open-Meteo uses them. */
+    private static String wmoCondition(int code, boolean day) {
+        if (code == 0) return day ? "Sunny" : "Clear";
+        if (code == 1) return day ? "Mostly sunny" : "Mostly clear";
+        if (code == 2) return "Partly cloudy";
+        if (code == 3) return "Overcast";
+        if (code == 45 || code == 48) return "Fog";
+        if (code >= 51 && code <= 57) return "Drizzle";
+        if (code >= 61 && code <= 67) return "Rain";
+        if (code >= 71 && code <= 77) return "Snow";
+        if (code >= 80 && code <= 82) return "Showers";
+        if (code >= 95) return "Thunderstorm";
+        return "—";
+    }
+
+    private static double km(double la1, double lo1, double la2, double lo2) {
+        double r = 6371, dLa = Math.toRadians(la2 - la1), dLo = Math.toRadians(lo2 - lo1);
+        double a = Math.sin(dLa / 2) * Math.sin(dLa / 2)
+                + Math.cos(Math.toRadians(la1)) * Math.cos(Math.toRadians(la2)) * Math.sin(dLo / 2) * Math.sin(dLo / 2);
+        return 2 * r * Math.asin(Math.sqrt(a));
+    }
+
+    // ---------------------------------------------------------------- http
+
+    private static final java.util.Map<String, String> JSON_HEADERS =
+            java.util.Collections.singletonMap("Accept", "application/json");
+
+    private static String fetch(String url) throws Exception {
+        return Http.get(url, 15_000, 20_000, null);
+    }
+
+    private String fetchCached(String key, String url) throws Exception {
+        return Http.getCached(new File(ctx.getCacheDir(), "http"), key, url, 15_000, 20_000, JSON_HEADERS, 1024 * 1024).body;
+    }
+
+    private static JSONObject get(String url) throws Exception { return new JSONObject(fetch(url)); }
+
+    private JSONObject getCached(String key, String url) throws Exception { return new JSONObject(fetchCached(key, url)); }
+
+    private JSONArray getArrayCached(String key, String url) throws Exception {
+        String s = fetchCached(key, url).trim();
+        return s.isEmpty() ? new JSONArray() : new JSONArray(s);
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException { return readAll(in, -1); }
+
+    private static byte[] readAll(InputStream in, int len) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(len > 0 ? len : 4096);
+        byte[] b = new byte[8192];
+        for (int n; (n = in.read(b)) != -1; ) out.write(b, 0, n);
+        return out.toByteArray();
+    }
+}
