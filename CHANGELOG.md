@@ -16,6 +16,12 @@ features, a new fix number only fixes. The version shows in Velora settings → 
 - **Picks on flaky networks.** A TMDB request whose connection is reset is tried once more, instead of the whole
   refresh failing until the next try half an hour later.
 
+## 1.2.8 — 30 December 2026
+
+### Changed
+- **Static CDN Telugu OTT catalog (`StreamRadar`).** Switched `StreamRadar.TELUGU_API` to `https://raw.githubusercontent.com/bhuvan96/velora/data`, populated every 6 hours by a validated GitHub Actions sync workflow (`.github/workflows/sync-telugu-catalog.yml`) with the upstream URL vaulted in Actions secrets.
+- **Public docs & Downloader shortcode.** Added public `README.md` with AFTVnews Downloader code `1385897` (`aftv.news/1385897`), updated `.github/ISSUE_TEMPLATE/bug_report.yml`, retired `WHATS_BEEN_DONE.md` into a compact `AGENTS.md`, and scoped CI runs to `main`.
+
 ## 1.2.7 — 30 December 2026
 
 ### New
