@@ -3,12 +3,6 @@ package com.bhuvan.velora;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -18,7 +12,7 @@ import java.util.Locale;
  */
 final class StreamRadar {
     private static final String API = "https://streamradar.bricksgenius.com";
-    private static final String TELUGU_API = "https://telugu-catalog-bhuvan-d4c6.vercel.app";
+    private static final String TELUGU_API = "https://raw.githubusercontent.com/bhuvan96/velora/data";
     static final String NUVIO_PKG = "com.nuvio.tv";
 
     /** StreamRadar's name for the app in its list ids, a word of the name in its links, the TV app, and our name. */
@@ -48,7 +42,7 @@ final class StreamRadar {
                 .getJSONArray("metas");
     }
 
-    /** Indian Latest OTT Movies ("movie") or Series ("series") from the custom Telugu Catalog addon. */
+    /** Indian Latest OTT Movies ("movie") or Series ("series") synced to this repo's data branch. */
     static JSONArray teluguLatest(String type) throws Exception {
         String id = type.equals("movie") ? "telugu-movies-latest-indian" : "telugu-series-latest-indian";
         return getUrl(TELUGU_API + "/catalog/" + type + "/" + id + ".json").getJSONArray("metas");

@@ -1,0 +1,86 @@
+name: Sync Telugu Catalog
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-telugu-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch and validate Telugu OTT catalog JSON
+        env:
+          SOURCE_URL: ${{ secrets.TELUGU_CATALOG_SOURCE_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "$SOURCE_URL" ] || { echo "::error::Missing TELUGU_CATALOG_SOURCE_URL secret"; exit 1; }
+          BASE="${SOURCE_URL%/}"
+          mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out/catalog/movie" "$RUNNER_TEMP/out/catalog/series"
+
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+            "$BASE/catalog/movie/telugu-movies-latest-indian.json" \
+            -o "$RUNNER_TEMP/raw/movie.json"
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+            "$BASE/catalog/series/telugu-series-latest-indian.json" \
+            -o "$RUNNER_TEMP/raw/series.json"
+
+          python3 - "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out" <<'PY'
+          import json, os, sys
+          raw_dir, out_dir = sys.argv[1], sys.argv[2]
+          pairs = [
+              ("movie.json", "catalog/movie/telugu-movies-latest-indian.json"),
+              ("series.json", "catalog/series/telugu-series-latest-indian.json"),
+          ]
+          for src, dst in pairs:
+              with open(os.path.join(raw_dir, src), "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              if not isinstance(data, dict):
+                  raise SystemExit(f"{src}: top-level JSON must be an object")
+              metas = data.get("metas")
+              if not isinstance(metas, list) or len(metas) == 0:
+                  raise SystemExit(f"{src}: expected non-empty metas array")
+              for i, item in enumerate(metas):
+                  if not isinstance(item, dict) or not str(item.get("id", "")).strip() or not str(item.get("name", "")).strip():
+                      raise SystemExit(f"{src}: invalid entry at index {i}")
+              out_path = os.path.join(out_dir, dst)
+              with open(out_path, "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2, ensure_ascii=False)
+                  f.write("\n")
+              print(f"Validated {dst}: {len(metas)} items ({os.path.getsize(out_path)} bytes)")
+          PY
+
+      - name: Publish to orphan data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REPO_DIR="$RUNNER_TEMP/data-repo"
+          mkdir -p "$REPO_DIR"
+          cd "$REPO_DIR"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch --depth=1 origin data 2>/dev/null; then
+            git checkout -q -B data FETCH_HEAD
+          else
+            git checkout -q --orphan data
+          fi
+          rm -rf catalog
+          cp -r "$RUNNER_TEMP/out/catalog" ./catalog
+          git add -A catalog
+          if git diff --cached --quiet; then
+            echo "Catalog unchanged; skipping commit."
+          else
+            git commit -q -m "data: sync Telugu OTT catalog"
+            git push origin data
+            echo "Published updated catalog to data branch."
+          fi
